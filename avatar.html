@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>SVG Face-Tracking Avatar (FaceMesh)</title>
+<style>
+  :root{
+    --bg:#0f1724;
+    --panel:#0b1220cc;
+    --accent:#60a5fa;
+    --text:#e6eef8;
+  }
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;}
+  body{
+    background: linear-gradient(180deg,#071126 0%, #0b2540 100%);
+    color:var(--text);
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    gap:20px;
+    padding:24px;
+    box-sizing:border-box;
+  }
+
+  .container{
+    display:grid;
+    grid-template-columns: 520px 320px;
+    gap:20px;
+    align-items:start;
+  }
+
+  .stage{
+    position:relative;
+    width:520px;
+    height:520px;
+    border-radius:12px;
+    overflow:hidden;
+    background: linear-gradient(180deg,#071229, rgba(255,255,255,0.02));
+    box-shadow: 0 10px 30px rgba(2,6,23,0.7), inset 0 1px 0 rgba(255,255,255,0.02);
+    display:flex;
+    align-items:center;
+    justify-content:center;
+  }
+
+  video#inputVideo{
+    position:absolute;
+    right:8px; top:8px;
+    width:160px; height:90px;
+    transform: scaleX(-1);
+    opacity:0.08;
+    filter:grayscale(1) contrast(0.7);
+    border-radius:6px;
+    border:1px solid rgba(255,255,255,0.03);
+    z-index:5;
+  }
+
+  .avatarWrap{
+    z-index:10;
+    width:70%;
+    height:70%;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+  }
+
+  .panel{
+    width:320px;
+    padding:18px;
+    border-radius:12px;
+    background:var(--panel);
+    box-shadow: 0 8px 24px rgba(2,6,23,0.6);
+    color:var(--text);
+  }
+  .panel h2{margin:0 0 8px 0;font-size:18px;}
+  .control{margin:12px 0;display:flex;flex-direction:column;gap:8px;}
+  .control label{font-size:13px;opacity:0.9;}
+  .row{display:flex;gap:8px;align-items:center;}
+  input[type="range"]{width:100%;}
+  .note{font-size:12px;opacity:0.8;margin-top:8px;}
+
+  footer{grid-column:1 / span 2;margin-top:10px;font-size:12px;color:rgba(230,238,248,0.7);opacity:0.9}
+  .small{font-size:12px;color:rgba(230,238,248,0.7)}
+</style>
+</head>
+<body>
+  <div class="container">
+    <div class="stage" id="stage">
+      <video id="inputVideo" autoplay playsinline muted></video>
+      <div class="avatarWrap" id="avatarWrap" aria-hidden="true">
+        <svg id="avatarSVG" viewBox="-100 -100 200 200" width="100%" height="100%" >
+          <defs>
+            <filter id="softGlow" x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur stdDeviation="2" result="b"/>
+              <feMerge>
+                <feMergeNode in="b"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+          </defs>
+          <g id="avatarGroup" transform="scale(1)">
+            <circle id="faceCircle" cx="0" cy="0" r="80" fill="#ffd28f" filter="url(#softGlow)" />
+            <g id="eyesGroup">
+              <circle id="eyeLeft" cx="-28" cy="-10" r="10" fill="#111827" />
+              <circle id="eyeRight" cx="28" cy="-10" r="10" fill="#111827" />
+            </g>
+            <path id="mouth" d="M -30 24 Q 0 34 30 24" stroke="#111827" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+          </g>
+        </svg>
+      </div>
+    </div>
+
+    <aside class="panel" id="controlPanel" aria-label="Controls">
+      <h2>Avatar Controls</h2>
+      <div class="control">
+        <label for="colorPicker">Color (face fill)</label>
+        <input type="color" id="colorPicker" value="#ffd28f" />
+      </div>
+      <div class="control">
+        <label for="sizeRange">Size (overall scale)</label>
+        <div class="row">
+          <input id="sizeRange" type="range" min="0.6" max="1.6" step="0.01" value="1" />
+          <div class="small" id="sizeVal">1.00x</div>
+        </div>
+      </div>
+      <div class="control">
+        <label for="exprRange">Expression Amount</label>
+        <div class="row">
+          <input id="exprRange" type="range" min="0" max="2" step="0.01" value="1" />
+          <div class="small" id="exprVal">1.00</div>
+        </div>
+        <div class="note">Controls how strongly the avatar responds to detected expressions.</div>
+      </div>
+      <div class="control">
+        <label>Debug / Status</label>
+        <div class="small" id="status">Initializing…</div>
+      </div>
+    </aside>
+
+    <footer>
+      <div>Built with TensorFlow.js Face Landmarks (MediaPipe FaceMesh). Move/express your face and watch the SVG animate.</div>
+    </footer>
+  </div>
+
+<script type="module">
+import * as tf from 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core@4.11.0/dist/tf-core.min.js';
+import '@tensorflow/tfjs-backend-webgl';
+import * as faceLandmarksDetection from 'https://cdn.jsdelivr.net/npm/@tensorflow-models/face-landmarks-detection@1.0.2/dist/face-landmarks-detection.min.js';
+
+(async ()=>{
+  const video = document.getElementById('inputVideo');
+  const statusEl = document.getElementById('status');
+  const colorPicker = document.getElementById('colorPicker');
+  const sizeRange = document.getElementById('sizeRange');
+  const exprRange = document.getElementById('exprRange');
+  const sizeVal = document.getElementById('sizeVal');
+  const exprVal = document.getElementById('exprVal');
+  const faceCircle = document.getElementById('faceCircle');
+  const eyeLeft = document.getElementById('eyeLeft');
+  const eyeRight = document.getElementById('eyeRight');
+  const mouth = document.getElementById('mouth');
+  const avatarGroup = document.getElementById('avatarGroup');
+
+  sizeRange.addEventListener('input', ()=> sizeVal.textContent = parseFloat(sizeRange.value).toFixed(2) + 'x');
+  exprRange.addEventListener('input', ()=> exprVal.textContent = parseFloat(exprRange.value).toFixed(2));
+  colorPicker.addEventListener('input', (e)=> faceCircle.setAttribute('fill', e.target.value));
+
+  async function startCamera(){
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}, audio:false});
+      video.srcObject = stream;
+      await video.play();
+      statusEl.textContent = 'Camera active. Loading model...';
+      return true;
+    } catch (err){
+      statusEl.textContent = 'Camera access denied or not available.';
+      return false;
+    }
+  }
+  const camStarted = await startCamera();
+  if(!camStarted) return;
+
+  statusEl.textContent = 'Loading face landmarks model...';
+  const model = await faceLandmarksDetection.load(
+    faceLandmarksDetection.SupportedPackages.mediapipeFacemesh,
+    {maxFaces:1}
+  );
+  statusEl.textContent = 'Model loaded — starting detection.';
+
+  const dist = (a,b)=> Math.hypot(a.x-b.x, a.y-b.y);
+  const clamp = (v, a=0, b=1) => Math.max(a, Math.min(b, v));
+  const lerp = (a,b,t) => a + (b-a)*t;
+
+  const IDX = {
+    mouthLeft: 61, mouthRight: 291, upperLip: 13, lowerLip: 14,
+    leftEyeTop: 159, leftEyeBottom: 145, rightEyeTop: 386, rightEyeBottom: 374,
+    browLeftInner: 55, browRightInner: 285
+  };
+  let neutral = {mouthWidth:null, mouthOpen:null, eyeOpen:null, browYDiff:null};
+  const baselineAlpha = 0.02;
+
+  async function detectLoop(){
+    const predictions = await model.estimateFaces({input: video, flipHorizontal: true});
+    if(predictions.length > 0){
+      const mesh = predictions[0].scaledMesh.map(pt => ({x: pt[0], y: pt[1]}));
+      const mouthWidth = dist(mesh[IDX.mouthLeft], mesh[IDX.mouthRight]);
+      const mouthOpen = dist(mesh[IDX.upperLip], mesh[IDX.lowerLip]);
+      const eyeOpen = (dist(mesh[IDX.leftEyeTop], mesh[IDX.leftEyeBottom]) + dist(mesh[IDX.rightEyeTop], mesh[IDX.rightEyeBottom]))/2;
+      const browYDiff = ((mesh[IDX.leftEyeTop].y + mesh[IDX.rightEyeTop].y)/2 - (mesh[IDX.browLeftInner].y + mesh[IDX.browRightInner].y)/2);
+      const faceWidth = Math.max(...mesh.map(p=>p.x)) - Math.min(...mesh.map(p=>p.x));
+
+      const mwN = mouthWidth/faceWidth, moN = mouthOpen/faceWidth, eoN = eyeOpen/faceWidth, byN = browYDiff/faceWidth;
+      if(neutral.mouthWidth===null){neutral={mouthWidth:mwN,mouthOpen:moN,eyeOpen:eoN,browYDiff:byN};}
+      else{
+        neutral.mouthWidth = lerp(neutral.mouthWidth, mwN, baselineAlpha);
+        neutral.mouthOpen = lerp(neutral.mouthOpen, moN, baselineAlpha);
+        neutral.eyeOpen = lerp(neutral.eyeOpen, eoN, baselineAlpha);
+        neutral.browYDiff = lerp(neutral.browYDiff, byN, baselineAlpha);
+      }
+
+      let smile = clamp((mwN - neutral.mouthWidth) / 0.06);
+      let frown = clamp((neutral.mouthWidth - mwN) / 0.04);
+      let surprise = clamp(((moN - neutral.mouthOpen)/0.06 + (eoN - neutral.eyeOpen)/0.05)/2);
+      let anger = clamp(((byN - neutral.browYDiff)/0.03 + (neutral.eyeOpen - eoN)/0.03)/2);
+      const exprAmount = parseFloat(exprRange.value);
+      const mouthBaseY = 24;
+      const smileOffset = 10*smile*exprAmount, frownOffset = -12*frown*exprAmount, surpriseOpen = 18*surprise*exprAmount;
+      const controlY = mouthBaseY - smileOffset + frownOffset - surpriseOpen*0.2;
+      const mouthPath = `M -30 ${mouthBaseY} Q 0 ${controlY} 30 ${mouthBaseY}`;
+      mouth.setAttribute('d', mouthPath);
+      const sizeScale = parseFloat(sizeRange.value);
+      avatarGroup.setAttribute('transform', `scale(${sizeScale})`);
+      const eyeScaleY = clamp((1 - 0.45*anger*exprAmount)*(1 + 0.6*surprise*exprAmount), 0.4, 1.8);
+      eyeLeft.setAttribute('transform', `translate(-28,-10) scale(1,${eyeScaleY}) translate(28,10)`);
+      eyeRight.setAttribute('transform', `translate(28,-10) scale(1,${eyeScaleY}) translate(-28,10)`);
+      statusEl.textContent = `smile:${smile.toFixed(2)} surprise:${surprise.toFixed(2)} anger:${anger.toFixed(2)} frown:${frown.toFixed(2)}`;
+    }
+    requestAnimationFrame(detectLoop);
+  }
+  requestAnimationFrame(detectLoop);
+})();
+</script>
+</body>
+</html>
